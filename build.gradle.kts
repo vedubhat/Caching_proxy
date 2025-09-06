@@ -17,6 +17,11 @@ dependencies {
     implementation("io.ktor:ktor-serialization-jackson:2.3.7")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.16.0")
     implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.16.0")
+    implementation("io.ktor:ktor-client-core:2.3.7")
+    implementation("io.ktor:ktor-client-cio:2.3.7") // CIO engine
+    implementation("io.ktor:ktor-client-content-negotiation:2.3.7")
+    implementation("io.ktor:ktor-client-jackson:2.3.7")
+    implementation("io.ktor:ktor-client-okhttp:2.3.7")
 }
 
 tasks.test {
