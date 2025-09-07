@@ -20,7 +20,7 @@ import io.ktor.client.engine.okhttp.*
 
 class ProxyServer(
     private val port: Int = 8080,
-    private val url: String = "https://dummyjson.com/products"
+    private val url: String = "https://dummyjson.com/products/1"
 ) {
     private val client = HttpClient(OkHttp) {
         install(ContentNegotiation) { jackson() }
