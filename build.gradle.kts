@@ -1,5 +1,6 @@
 plugins {
     kotlin("jvm") version "2.2.0"
+    application
 }
 
 group = "org.cache.proxy"
@@ -22,8 +23,14 @@ dependencies {
     implementation("io.ktor:ktor-client-content-negotiation:2.3.7")
     implementation("io.ktor:ktor-client-jackson:2.3.7")
     implementation("io.ktor:ktor-client-okhttp:2.3.7")
+    implementation("info.picocli:picocli:4.7.6")
+    annotationProcessor("info.picocli:picocli-codegen:4.7.6")
+
 }
 
+application {
+    mainClass.set("org.cache.proxy.MainKt")
+}
 tasks.test {
     useJUnitPlatform()
 }

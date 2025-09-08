@@ -15,14 +15,16 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import java.time.LocalDateTime
 import io.ktor.client.engine.okhttp.*
+import picocli.CommandLine
 
 
-
-class ProxyServer(
-    private val port: Int = 8080,
-    private val url: String = "https://dummyjson.com/products/1"
-) {
-    private val client = HttpClient(OkHttp) {
+@CommandLine.Command(name = "caching-proxy" , mixinStandardHelpOptions = true , description = ["Set up the proxy on the entered port which caches response"])
+class ProxyServer : Runnable {
+    @CommandLine.Option(names = ["--port"] , description = ["Takes the port"], defaultValue = "8080")
+    private var port: Int = 8080
+    @CommandLine.Option(names = ["--origin"] , description = ["Takes the origin server"] , defaultValue ="https://dummyjson.com" )
+    private var url : String = "https://dummyjson.com"
+    private var client = HttpClient(OkHttp) {
         install(ContentNegotiation) { jackson() }
         engine {
             config {
@@ -39,9 +41,12 @@ class ProxyServer(
     }
 
     private fun  generateCacheKey(method : HttpMethod , path : String) : String{
-        return "${method.value} $path"
+        return "${method.value}$path"
     }
 
+     override fun run(){
+         start()
+    }
     fun start() {
         log("Server started on port $port...")
         embeddedServer(Netty, port = port, host = "0.0.0.0") {
@@ -53,7 +58,7 @@ class ProxyServer(
                 val startTime = System.currentTimeMillis()
                 val requestMethod: HttpMethod = call.request.httpMethod
                 val path = call.request.path()
-//                log("path" + path)
+                log("url + path" + "$url $path")
                 val clientIP = call.request.headers["X-Forwarded-For"]
                     ?: call.request.headers["X-Real-IP"]
                     ?: call.request.local.remoteHost
@@ -88,7 +93,7 @@ class ProxyServer(
                         }
                     }
                     //Cache miss - forward req to server
-                    val proxiedResponse = client.request(url) {
+                    val proxiedResponse = client.request("$url$path") {
                         method = requestMethod
 
                         // forward headers except Host
