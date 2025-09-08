@@ -82,13 +82,15 @@ class ProxyServer : Runnable {
 
                         if (cachedResponse != null) {
                             log("⚡ CACHE HIT: $cacheKey")
+                            call.response.headers.append("X-Cache" , "Hit")
                             call.respondText(
                                 cachedResponse,
                                 contentType = ContentType.Application.Json,
                                 status = HttpStatusCode.OK
                             )
+
                             val duration = System.currentTimeMillis() - startTime
-                            log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms)")
+                            log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms) ${call.response.headers.values("X-Cache")}")
                             return@intercept
                         }
                     }
@@ -120,6 +122,7 @@ class ProxyServer : Runnable {
                    //  ✅ 2. Store in cache
                     cache[cacheKey] = responseBody
                     log("📦 CACHE STORE: $cacheKey")
+                    call.response.headers.append("X-Cache" , "Miss")
                     call.respondText(
                         responseBody,
                         contentType = proxiedResponse.contentType() ?: ContentType.Application.Json,
@@ -127,7 +130,7 @@ class ProxyServer : Runnable {
                     )
 
                     val duration = System.currentTimeMillis() - startTime
-                    log("✅ PROXIED: ${requestMethod.value} $path -> ${proxiedResponse.status} (${duration}ms)")
+                    log("✅ PROXIED: ${requestMethod.value} $path -> ${proxiedResponse.status} (${duration}ms) ${call.response.headers.values("X-Cache")}")
 
                     return@intercept
                 } catch (e: Exception) {
