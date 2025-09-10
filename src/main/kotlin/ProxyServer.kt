@@ -15,6 +15,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import java.time.LocalDateTime
 import io.ktor.client.engine.okhttp.*
+import kotlinx.coroutines.runBlocking
 import picocli.CommandLine
 
 
@@ -35,7 +36,7 @@ class ProxyServer : Runnable {
     }
 
 
-    private val cache = mutableMapOf<String, String>() // cache map.
+    val cache = mutableMapOf<String, String>() // cache map.
     private fun log(message: String) {
         println("[${LocalDateTime.now()}] SERVER-$port: $message")
     }
@@ -43,9 +44,20 @@ class ProxyServer : Runnable {
     private fun  generateCacheKey(method : HttpMethod , path : String) : String{
         return "${method.value}$path"
     }
-
-     override fun run(){
-         start()
+    @CommandLine.Option(names = ["--clear-cache"] , description = ["clears the cache"])
+    var clearCache : Boolean = false;
+    override fun run(){
+        if(clearCache){
+            log("Clearing cache" );
+            runBlocking {
+                HttpClient().use { client ->
+                    client.get("http://localhost:$port/clear-cache").bodyAsText()
+                }
+            }
+        }
+        else{
+         start();
+        }
     }
     fun start() {
         log("Server started on port $port...")
@@ -58,7 +70,7 @@ class ProxyServer : Runnable {
                 val startTime = System.currentTimeMillis()
                 val requestMethod: HttpMethod = call.request.httpMethod
                 val path = call.request.path()
-                log("url + path" + "$url $path")
+
                 val clientIP = call.request.headers["X-Forwarded-For"]
                     ?: call.request.headers["X-Real-IP"]
                     ?: call.request.local.remoteHost
@@ -75,11 +87,10 @@ class ProxyServer : Runnable {
                 try {
                     val cacheKey = generateCacheKey(requestMethod, path)
                     log("🔑 Generated cache key: $cacheKey")
-                    if(requestMethod == HttpMethod.Get) {
-
+                    if(requestMethod == HttpMethod.Get && path != "/clear-cache") {
+                        log("in first if")
                         // ✅ 1. Check cache
                         val cachedResponse = cache[cacheKey]
-
                         if (cachedResponse != null) {
                             log("⚡ CACHE HIT: $cacheKey")
                             call.response.headers.append("X-Cache" , "Hit")
@@ -93,6 +104,14 @@ class ProxyServer : Runnable {
                             log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms) ${call.response.headers.values("X-Cache")}")
                             return@intercept
                         }
+                    }
+
+                    else if(requestMethod == HttpMethod.Get && path == "/clear-cache"){
+                        log("Clearing Cache")
+                        cache.clear()
+                        log("Cache Cleared !")
+                        proceed()
+                        return@intercept
                     }
                     //Cache miss - forward req to server
                     val proxiedResponse = client.request("$url$path") {
@@ -144,6 +163,10 @@ class ProxyServer : Runnable {
                 get("/") {
                     log("GET / - Hello World request")
                     call.respondText("Hello world")
+                }
+                post("/clear-cache") {
+                    cache.clear()
+                    call.respondText("Cache cleared ✅")
                 }
 
             }
