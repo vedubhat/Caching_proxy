@@ -18,6 +18,8 @@ import io.ktor.client.engine.okhttp.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.Response
 import picocli.CommandLine
 import java.util.concurrent.ConcurrentHashMap
 
@@ -30,21 +32,15 @@ class ProxyServer : Runnable {
     private var url : String = "https://dummyjson.com"
     @CommandLine.Option(names = ["--TTL"] , description = ["Takes time to live in seconds"] , defaultValue = "60")
     private var timeToLive : Long = 60
+
     private var client = HttpClient(OkHttp) {
         install(ContentNegotiation) { jackson() }
     }
-
     val cache = ConcurrentHashMap<String, CacheResponse>() // cache map.
     var miss = 0;
     var hit = 0;
 
-    private fun log(message: String) {
-        println("[${LocalDateTime.now()}] SERVER-$port: $message")
-    }
 
-    private fun  generateCacheKey(method : HttpMethod , path : String) : String{
-        return "${method.value}$path"
-    }
     @CommandLine.Option(names = ["--clear-cache"] , description = ["clears the cache"])
     var clearCache : Boolean = false;
     @CommandLine.Option(names = ["--metrics"] , description = ["returns the metrics"])
@@ -58,7 +54,6 @@ class ProxyServer : Runnable {
             }
         }
         if(Metrics){
-            log("in if")
             runBlocking {
                 HttpClient().use { client ->
                     client.get("http://localhost:$port/metrics").bodyAsText()
@@ -89,11 +84,9 @@ class ProxyServer : Runnable {
                 // Log incoming request
                 log("📝 INTERCEPTED: ${requestMethod.value} $path from $clientIP")
                 log("🌐 User-Agent: $userAgent")
-                log("the size of the cache is $cache.size")
-//                check in map if yes , send the response.
-//                else forward the req to the actual server and intercept the response again and store
-//                it in the map
-
+                // check in map if yes , send the response.
+                // else forward the req to the actual server and intercept the response again and store
+                // it in the map
                 try {
                     val cacheKey = generateCacheKey(requestMethod, path)
                     log("🔑 Generated cache key: $cacheKey")
@@ -101,23 +94,12 @@ class ProxyServer : Runnable {
                         // ✅ 1. Check cache
                         val cachedResponse = cache[cacheKey]
                         if (cachedResponse != null && (System.currentTimeMillis() - cachedResponse.TTL) <= timeToLive * 1000) {
-                            log("⚡ CACHE HIT: $cacheKey")
-                            call.response.headers.append("X-Cache" , "Hit")
-                            call.respondText(
-                                cachedResponse.response,
-                                contentType = ContentType.Application.Json,
-                                status = HttpStatusCode.OK
-                            )
-                            val duration = System.currentTimeMillis() - startTime
-                            log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms) ${call.response.headers.values("X-Cache")}")
-                            hit++;
+                           returnResponseFromCache(cacheKey , cache , call ,cachedResponse ,requestMethod , path , startTime)
                             return@intercept
                         }
                     }
                     else if(requestMethod == HttpMethod.Post && path == "/clear-cache"){
-                        log("Clearing Cache")
-                        cache.clear()
-                        log("Cache cleared ✅")
+                        emptyCache(cache)
                         return@intercept
                     }
 
@@ -132,50 +114,9 @@ class ProxyServer : Runnable {
                         proceed()
                         return@intercept
                     }
+
                     //Cache miss - forward req to server
-                    val proxiedResponse = client.request("$url$path") {
-                        method = requestMethod
-
-                        // forward headers except Host
-
-                        call.request.headers.forEach { key, values ->
-                            if (!key.equals("Host", ignoreCase = true)) {
-                                header(key, values)
-                            }
-                        }
-
-                        // forward body if present
-                        if (requestMethod in listOf(HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch)) {
-                            val bodyText = call.receiveText()
-                            if (bodyText.isNotBlank()) {
-                                setBody(bodyText)
-                                contentType(call.request.contentType() ?: ContentType.Application.Json)
-                            }
-                        }
-                    }
-
-                    val responseBody = proxiedResponse.bodyAsText()
-                    //creating a instance of CacheResponse
-                    val cr = CacheResponse()
-                    cr.response = responseBody
-                    cr.TTL = System.currentTimeMillis()
-                    // add proxy info header
-                    call.response.headers.append("X-Proxied-From", url)
-                   //  ✅ 2. Store in cache
-                    cache[cacheKey] = cr
-                    log("📦 CACHE STORE: $cacheKey")
-                    miss++;
-                    call.response.headers.append("X-Cache" , "Miss")
-
-                    call.respondText(
-                        responseBody,
-                        contentType = proxiedResponse.contentType() ?: ContentType.Application.Json,
-                        status = proxiedResponse.status
-                    )
-
-                    val duration = System.currentTimeMillis() - startTime
-                    log("✅ PROXIED: ${requestMethod.value} $path -> ${proxiedResponse.status} (${duration}ms) ${call.response.headers.values("X-Cache")}")
-
+                    handleCacheMiss(requestMethod , call , cache , cacheKey , path , startTime)
                     return@intercept
                 } catch (e: Exception) {
                     log("❌ PROXY ERROR: ${e.message}")
@@ -213,6 +154,82 @@ class ProxyServer : Runnable {
             }
         }
     }
+    fun returnResponseFromCache(cacheKey : String , cache : ConcurrentHashMap<String , CacheResponse> ,call: ApplicationCall , cachedResponse: CacheResponse ,requestMethod : HttpMethod , path: String , startTime : Long){
+        log("⚡ CACHE HIT: $cacheKey")
+        call.response.headers.append("X-Cache" , "Hit")
+        runBlocking {
+            call.respondText(
+                cachedResponse.response,
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.OK
+            )
+        }
+        val duration = System.currentTimeMillis() - startTime
+        log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms) ${call.response.headers.values("X-Cache")}")
+        hit++;
+    }
+    fun emptyCache(cache : ConcurrentHashMap<String , CacheResponse>){
+        log("Clearing Cache")
+        cache.clear()
+        log("Cache cleared ✅")
+    }
+    fun handleCacheMiss(requestMethod: HttpMethod , call : ApplicationCall , cache : ConcurrentHashMap<String , CacheResponse> , cacheKey : String ,path : String , startTime : Long) {
+        runBlocking {
 
 
+            val proxiedResponse = client.request("$url$path",) {
+                method = requestMethod
+
+                // forward headers except Host
+
+                call.request.headers.forEach { key, values ->
+                    if (!key.equals("Host", ignoreCase = true)) {
+                        header(key, values)
+                    }
+                }
+
+                // forward body if present
+                if (requestMethod in listOf(HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch)) {
+                    val bodyText = call.receiveText()
+                    if (bodyText.isNotBlank()) {
+                        setBody(bodyText)
+                        contentType(call.request.contentType() ?: ContentType.Application.Json)
+                    }
+                }
+            }
+
+            val responseBody = proxiedResponse.bodyAsText()
+            //creating a instance of CacheResponse
+            val cr = CacheResponse()
+            cr.response = responseBody
+            cr.TTL = System.currentTimeMillis()
+            // add proxy info header
+            call.response.headers.append("X-Proxied-From", url)
+            //  ✅ 2. Store in cache
+            cache[cacheKey] = cr
+            log("📦 CACHE STORE: $cacheKey")
+            miss++;
+            call.response.headers.append("X-Cache", "Miss")
+
+            call.respondText(
+                responseBody,
+                contentType = proxiedResponse.contentType() ?: ContentType.Application.Json,
+                status = proxiedResponse.status
+            )
+            val duration = System.currentTimeMillis() - startTime
+            log(
+                "✅ PROXIED: ${requestMethod.value} $path -> ${proxiedResponse.status} (${duration}ms) ${
+                    call.response.headers.values(
+                        "X-Cache"
+                    )
+                }"
+            )
+        }
+    }
+    private fun log(message: String) {
+        println("[${LocalDateTime.now()}] SERVER-$port: $message")
+    }
+    private fun  generateCacheKey(method : HttpMethod , path : String) : String{
+        return "${method.value}$path"
+    }
 }
