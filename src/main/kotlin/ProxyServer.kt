@@ -15,8 +15,11 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import java.time.LocalDateTime
 import io.ktor.client.engine.okhttp.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import picocli.CommandLine
+import java.util.concurrent.ConcurrentHashMap
 
 
 @CommandLine.Command(name = "caching-proxy" , mixinStandardHelpOptions = true , description = ["Set up the proxy on the entered port which caches response"])
@@ -27,16 +30,12 @@ class ProxyServer : Runnable {
     private var url : String = "https://dummyjson.com"
     private var client = HttpClient(OkHttp) {
         install(ContentNegotiation) { jackson() }
-        engine {
-            config {
-                followRedirects(true)
-                retryOnConnectionFailure(true)
-            }
-        }
     }
 
+    val cache = ConcurrentHashMap<String, CacheResponse>() // cache map.
+    var miss = 0;
+    var hit = 0;
 
-    val cache = mutableMapOf<String, String>() // cache map.
     private fun log(message: String) {
         println("[${LocalDateTime.now()}] SERVER-$port: $message")
     }
@@ -46,12 +45,21 @@ class ProxyServer : Runnable {
     }
     @CommandLine.Option(names = ["--clear-cache"] , description = ["clears the cache"])
     var clearCache : Boolean = false;
+    @CommandLine.Option(names = ["--metrics"] , description = ["returns the metrics"])
+    var Metrics : Boolean = false;
     override fun run(){
         if(clearCache){
-            log("Clearing cache" );
             runBlocking {
                 HttpClient().use { client ->
-                    client.get("http://localhost:$port/clear-cache").bodyAsText()
+                    client.post("http://localhost:$port/clear-cache").bodyAsText()
+                }
+            }
+        }
+        if(Metrics){
+            log("in if")
+            runBlocking {
+                HttpClient().use { client ->
+                    client.get("http://localhost:$port/metrics").bodyAsText()
                 }
             }
         }
@@ -62,54 +70,63 @@ class ProxyServer : Runnable {
     fun start() {
         log("Server started on port $port...")
         embeddedServer(Netty, port = port, host = "0.0.0.0") {
-            install(ServerContentNegotiation) {
-                jackson { enable(SerializationFeature.INDENT_OUTPUT) }
+            launch {
+               clearStaleData()
             }
 
             intercept(ApplicationCallPipeline.Call) {
                 val startTime = System.currentTimeMillis()
                 val requestMethod: HttpMethod = call.request.httpMethod
                 val path = call.request.path()
-
                 val clientIP = call.request.headers["X-Forwarded-For"]
                     ?: call.request.headers["X-Real-IP"]
                     ?: call.request.local.remoteHost
                 val userAgent = call.request.headers["User-Agent"] ?: "Unknown"
 
+
                 // Log incoming request
                 log("📝 INTERCEPTED: ${requestMethod.value} $path from $clientIP")
                 log("🌐 User-Agent: $userAgent")
-
+                log("the size of the cache is $cache.size")
 //                check in map if yes , send the response.
 //                else forward the req to the actual server and intercept the response again and store
-//                 it in the map
+//                it in the map
 
                 try {
                     val cacheKey = generateCacheKey(requestMethod, path)
                     log("🔑 Generated cache key: $cacheKey")
-                    if(requestMethod == HttpMethod.Get && path != "/clear-cache") {
-                        log("in first if")
+                    if(requestMethod == HttpMethod.Get && path != "/clear-cache" && path != "/metrics") {
                         // ✅ 1. Check cache
                         val cachedResponse = cache[cacheKey]
-                        if (cachedResponse != null) {
+                        if (cachedResponse != null && (System.currentTimeMillis() - cachedResponse.TTL) <= 60_000) {
                             log("⚡ CACHE HIT: $cacheKey")
                             call.response.headers.append("X-Cache" , "Hit")
                             call.respondText(
-                                cachedResponse,
+                                cachedResponse.response,
                                 contentType = ContentType.Application.Json,
                                 status = HttpStatusCode.OK
                             )
-
                             val duration = System.currentTimeMillis() - startTime
                             log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms) ${call.response.headers.values("X-Cache")}")
+                            hit++;
                             return@intercept
                         }
                     }
-
-                    else if(requestMethod == HttpMethod.Get && path == "/clear-cache"){
+                    else if(requestMethod == HttpMethod.Post && path == "/clear-cache"){
                         log("Clearing Cache")
                         cache.clear()
-                        log("Cache Cleared !")
+                        log("Cache cleared ✅")
+                        return@intercept
+                    }
+
+                    else if(requestMethod == HttpMethod.Get && path == "/metrics"){
+//                        log("returning metrics");
+//                        call.respondText(
+//                            "{ Miss : $miss  , Hit : $hit}",
+//                            contentType = ContentType.Application.Json,
+//                            status = HttpStatusCode.OK
+//                        )
+//                        log("req sent")
                         proceed()
                         return@intercept
                     }
@@ -118,7 +135,7 @@ class ProxyServer : Runnable {
                         method = requestMethod
 
                         // forward headers except Host
-//                        log("headers -->" + call.request.headers);
+
                         call.request.headers.forEach { key, values ->
                             if (!key.equals("Host", ignoreCase = true)) {
                                 header(key, values)
@@ -136,12 +153,18 @@ class ProxyServer : Runnable {
                     }
 
                     val responseBody = proxiedResponse.bodyAsText()
+                    //creating a instance of CacheResponse
+                    val cr = CacheResponse()
+                    cr.response = responseBody
+                    cr.TTL = System.currentTimeMillis()
                     // add proxy info header
                     call.response.headers.append("X-Proxied-From", url)
                    //  ✅ 2. Store in cache
-                    cache[cacheKey] = responseBody
+                    cache[cacheKey] = cr
                     log("📦 CACHE STORE: $cacheKey")
+                    miss++;
                     call.response.headers.append("X-Cache" , "Miss")
+
                     call.respondText(
                         responseBody,
                         contentType = proxiedResponse.contentType() ?: ContentType.Application.Json,
@@ -165,11 +188,28 @@ class ProxyServer : Runnable {
                     call.respondText("Hello world")
                 }
                 post("/clear-cache") {
-                    cache.clear()
                     call.respondText("Cache cleared ✅")
+                }
+                get("/metrics"){
+                    call.respondText(
+                        "{ Miss : $miss  , Hit : $hit}",
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.OK
+                    )
                 }
 
             }
         }.start(wait = true)
     }
+
+    fun clearStaleData(){
+        while (true) {
+            runBlocking {
+                delay(60_000) // run every minute
+                val now = System.currentTimeMillis()
+                cache.entries.removeIf { now - it.value.TTL > 60_000 }
+            }
+        }
+    }
+
 }
