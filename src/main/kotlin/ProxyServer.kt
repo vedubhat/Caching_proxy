@@ -1,5 +1,4 @@
 package org.cache.proxy
-import com.fasterxml.jackson.databind.SerializationFeature
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.*
@@ -9,7 +8,6 @@ import io.ktor.serialization.jackson.jackson
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
-import io.ktor.server.plugins.contentnegotiation.ContentNegotiation as ServerContentNegotiation
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
@@ -18,8 +16,6 @@ import io.ktor.client.engine.okhttp.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import okhttp3.Call
-import okhttp3.Response
 import picocli.CommandLine
 import java.util.concurrent.ConcurrentHashMap
 
@@ -84,9 +80,7 @@ class ProxyServer : Runnable {
                 // Log incoming request
                 log("📝 INTERCEPTED: ${requestMethod.value} $path from $clientIP")
                 log("🌐 User-Agent: $userAgent")
-                // check in map if yes , send the response.
-                // else forward the req to the actual server and intercept the response again and store
-                // it in the map
+
                 try {
                     val cacheKey = generateCacheKey(requestMethod, path)
                     log("🔑 Generated cache key: $cacheKey")
@@ -145,25 +139,22 @@ class ProxyServer : Runnable {
         }.start(wait = true)
     }
 
-    fun clearStaleData(){
+    suspend fun clearStaleData(){
         while (true) {
-            runBlocking {
-                delay(60_000) // run every minute
-                val now = System.currentTimeMillis()
-                cache.entries.removeIf { now - it.value.TTL > timeToLive }
-            }
+            delay(60_000) // run every minute
+            val now = System.currentTimeMillis()
+            cache.entries.removeIf { now - it.value.TTL > timeToLive * 1000}
         }
     }
-    fun returnResponseFromCache(cacheKey : String , cache : ConcurrentHashMap<String , CacheResponse> ,call: ApplicationCall , cachedResponse: CacheResponse ,requestMethod : HttpMethod , path: String , startTime : Long){
+    suspend fun returnResponseFromCache(cacheKey : String , cache : ConcurrentHashMap<String , CacheResponse> ,call: ApplicationCall , cachedResponse: CacheResponse ,requestMethod : HttpMethod , path: String , startTime : Long){
         log("⚡ CACHE HIT: $cacheKey")
         call.response.headers.append("X-Cache" , "Hit")
-        runBlocking {
             call.respondText(
                 cachedResponse.response,
                 contentType = ContentType.Application.Json,
                 status = HttpStatusCode.OK
             )
-        }
+
         val duration = System.currentTimeMillis() - startTime
         log("✅ PROXIED: ${requestMethod.value} $path -> ${call.response.status()} (${duration}ms) ${call.response.headers.values("X-Cache")}")
         hit++;
@@ -173,8 +164,8 @@ class ProxyServer : Runnable {
         cache.clear()
         log("Cache cleared ✅")
     }
-    fun handleCacheMiss(requestMethod: HttpMethod , call : ApplicationCall , cache : ConcurrentHashMap<String , CacheResponse> , cacheKey : String ,path : String , startTime : Long) {
-        runBlocking {
+    suspend fun handleCacheMiss(requestMethod: HttpMethod , call : ApplicationCall , cache : ConcurrentHashMap<String , CacheResponse> , cacheKey : String ,path : String , startTime : Long) {
+
 
 
             val proxiedResponse = client.request("$url$path",) {
@@ -225,7 +216,6 @@ class ProxyServer : Runnable {
                 }"
             )
         }
-    }
     private fun log(message: String) {
         println("[${LocalDateTime.now()}] SERVER-$port: $message")
     }
