@@ -28,6 +28,8 @@ class ProxyServer : Runnable {
     private var port: Int = 8080
     @CommandLine.Option(names = ["--origin"] , description = ["Takes the origin server"] , defaultValue ="https://dummyjson.com" )
     private var url : String = "https://dummyjson.com"
+    @CommandLine.Option(names = ["--TTL"] , description = ["Takes time to live in seconds"] , defaultValue = "60")
+    private var timeToLive : Long = 60
     private var client = HttpClient(OkHttp) {
         install(ContentNegotiation) { jackson() }
     }
@@ -98,7 +100,7 @@ class ProxyServer : Runnable {
                     if(requestMethod == HttpMethod.Get && path != "/clear-cache" && path != "/metrics") {
                         // ✅ 1. Check cache
                         val cachedResponse = cache[cacheKey]
-                        if (cachedResponse != null && (System.currentTimeMillis() - cachedResponse.TTL) <= 60_000) {
+                        if (cachedResponse != null && (System.currentTimeMillis() - cachedResponse.TTL) <= timeToLive * 1000) {
                             log("⚡ CACHE HIT: $cacheKey")
                             call.response.headers.append("X-Cache" , "Hit")
                             call.respondText(
@@ -207,9 +209,10 @@ class ProxyServer : Runnable {
             runBlocking {
                 delay(60_000) // run every minute
                 val now = System.currentTimeMillis()
-                cache.entries.removeIf { now - it.value.TTL > 60_000 }
+                cache.entries.removeIf { now - it.value.TTL > timeToLive }
             }
         }
     }
+
 
 }
